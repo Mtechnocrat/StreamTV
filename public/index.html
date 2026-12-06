@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StreamTV — Direct Laptop-to-TV Cinema</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/vendor/hls.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-name">StreamTV</span>
+      <span class="badge badge-subtle" id="stream-mode-badge">Direct LAN</span>
+    </div>
+
+    <nav class="mode-tabs" aria-label="View switch">
+      <button class="tab-btn active" id="tab-tv" data-view="tv">TV Mode</button>
+      <button class="tab-btn" id="tab-dashboard" data-view="dashboard">Laptop Dashboard</button>
+    </nav>
+
+    <div class="topbar-right">
+      <div class="profile-pills" id="profile-pills"></div>
+      <button class="btn btn-ghost" id="btn-rescan" title="Rescan folders">Rescan</button>
+    </div>
+  </header>
+
+  <main id="view-tv" class="view active">
+    <section class="tv-toolbar">
+      <div class="filter-chips" id="folder-chips"></div>
+      <input
+        type="search"
+        id="search-input"
+        class="search-input"
+        placeholder="Search shows or movies..."
+        aria-label="Search shows"
+      />
+    </section>
+
+    <section id="empty-tv-state" class="empty-state hidden">
+      <h2>No videos found yet</h2>
+      <p>
+        Drop a show into your <strong>Downloads</strong> or <strong>Videos</strong> folder,
+        or open the <strong>Laptop Dashboard</strong> to add a folder without copying files.
+      </p>
+      <button class="btn btn-primary" id="btn-go-dashboard">Open Laptop Dashboard</button>
+    </section>
+
+    <section class="video-grid" id="video-grid" aria-label="Shows library"></section>
+  </main>
+
+  <main id="view-dashboard" class="view">
+    <div class="dashboard-grid">
+      <section class="card card-wide">
+        <div class="card-header">
+          <div>
+            <h2>Open on Your TV</h2>
+            <p class="muted">Type this URL into your Smart TV browser (same Wi-Fi). Zero upload, zero lag.</p>
+          </div>
+          <span class="badge" id="ffmpeg-badge">Checking FFmpeg...</span>
+        </div>
+        <div class="lan-urls" id="lan-urls"></div>
+        <div id="tunnel-row" class="sub-section hidden">
+          <p class="muted" style="margin-bottom:0.5rem;">
+            TV showing "Webpage not available" on the local IP (or watching remotely)? Start a secure HTTPS link:
+          </p>
+          <div class="lan-urls">
+            <button class="btn btn-primary" id="btn-tunnel-toggle">Start HTTPS TV Link</button>
+            <div id="tunnel-url-box" class="lan-url-box hidden">
+              <span id="tunnel-url-text" class="lan-url-text"></span>
+              <button class="btn btn-ghost" id="btn-copy-tunnel">Copy</button>
+            </div>
+          </div>
+        </div>
+        <div class="stats-row" id="stats-row"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h3>Watched Folders (Zero Copy)</h3>
+            <p class="muted">Videos here stream straight from disk.</p>
+          </div>
+          <button class="btn btn-primary" id="btn-open-browser">+ Browse Laptop</button>
+        </div>
+        <ul class="item-list" id="watched-folders-list"></ul>
+        <div id="mounted-drives-section" class="sub-section hidden">
+          <h4>Windows &amp; External Drives</h4>
+          <ul class="item-list" id="mounted-drives-list"></ul>
+        </div>
+        <div id="pinned-files-section" class="sub-section hidden">
+          <h4>Pinned Individual Videos</h4>
+          <ul class="item-list" id="pinned-files-list"></ul>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h3>Users (Max 4 Profiles)</h3>
+            <p class="muted">Instant 1-tap switching by default. Leave PIN blank to skip prompts.</p>
+          </div>
+        </div>
+        <ul class="item-list" id="profiles-manage-list"></ul>
+        <form id="add-profile-form" class="inline-form">
+          <input type="text" id="new-profile-name" placeholder="Name (e.g. Bedroom TV)" maxlength="32" required />
+          <input type="password" id="new-profile-pin" placeholder="PIN (optional)" maxlength="12" />
+          <button type="submit" class="btn btn-primary">Add User</button>
+        </form>
+      </section>
+
+      <section class="card card-wide">
+        <div class="card-header">
+          <div>
+            <h3>Worst-Case Email Alerts &amp; Emergency Kill Switch</h3>
+            <p class="muted">
+              Get emailed automatically if /tmp fills (&ge;80%), FFmpeg fails, tunnel drops, 4+ streams overload, or a drive goes missing. Every alert email includes a 1-click "Pull the Plug" link.
+            </p>
+          </div>
+          <button class="btn btn-danger" id="btn-pull-plug">Pull the Plug (Stop Server)</button>
+        </div>
+        <form id="alert-config-form" class="inline-form" style="margin-bottom:1rem;">
+          <label style="display:flex;align-items:center;gap:0.4rem;">
+            <input type="checkbox" id="alert-enabled" />
+            <span>Enable Email Alerts</span>
+          </label>
+          <input type="text" id="alert-to" placeholder="Your Email (to receive alerts)" />
+          <input type="text" id="alert-smtp-host" placeholder="SMTP Host (e.g. smtp.gmail.com)" />
+          <input type="text" id="alert-smtp-port" placeholder="Port (465)" style="max-width:90px;" />
+          <input type="text" id="alert-smtp-user" placeholder="SMTP Username / Gmail" />
+          <input type="password" id="alert-smtp-pass" placeholder="App Password (leave blank to keep)" />
+          <button type="submit" class="btn btn-primary">Save Alert Config</button>
+          <button type="button" class="btn btn-ghost" id="btn-test-alert">Send Test Email</button>
+        </form>
+        <div id="alert-save-status" class="muted" style="margin-bottom:0.75rem;"></div>
+        <ul class="item-list" id="alerts-history-list"></ul>
+      </section>
+
+      <section class="card card-wide">
+        <div class="card-header">
+          <div>
+            <h3>Quick Temp Push (Optional — No Persistent Storage)</h3>
+            <p class="muted">
+              Only needed if sending a video from another device on Wi-Fi. Stored in OS temp memory/disk and wiped on Clear or exit.
+            </p>
+          </div>
+          <button class="btn btn-danger" id="btn-clear-temp">Clear Temp Files</button>
+        </div>
+        <div class="drop-zone" id="drop-zone">
+          <p>Drag &amp; drop a video file here, or click to select</p>
+          <input type="file" id="temp-file-input" accept="video/*,.mkv,.avi,.ts" hidden />
+          <div id="upload-status" class="muted"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Laptop Local File/Folder Browser Modal -->
+  <div id="browser-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Browse laptop files">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3>Select Folder or Video from Laptop / Windows Drives</h3>
+        <button class="btn btn-ghost" id="btn-close-browser">Close</button>
+      </div>
+      <div class="filter-chips" id="browser-roots"></div>
+      <div class="browser-bar">
+        <button class="btn btn-ghost" id="btn-browse-up">Up</button>
+        <code id="browser-current-path" class="path-code"></code>
+        <button class="btn btn-primary" id="btn-watch-current">+ Watch This Folder</button>
+      </div>
+      <div class="browser-list" id="browser-list"></div>
+    </div>
+  </div>
+
+  <!-- Optional PIN Prompt Modal (only shown if user explicitly set a PIN) -->
+  <div id="pin-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Enter profile PIN">
+    <div class="modal-panel modal-small">
+      <h3 id="pin-modal-title">Enter PIN</h3>
+      <form id="pin-form" class="stack-form">
+        <input type="password" id="pin-input" placeholder="PIN" autofocus required />
+        <div id="pin-error" class="error-text"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="btn-cancel-pin">Cancel</button>
+          <button type="submit" class="btn btn-primary">Unlock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Full-Screen Cinema Video Player Overlay -->
+  <div id="player-overlay" class="player-overlay hidden" role="dialog" aria-label="Video player">
+    <div class="player-top">
+      <button class="btn btn-ghost player-focusable" id="btn-player-back">Back to Shows</button>
+      <div class="player-title-wrap">
+        <h2 id="player-title"></h2>
+        <span id="player-meta" class="muted"></span>
+      </div>
+      <div class="player-top-actions">
+        <button class="btn btn-ghost player-focusable hidden" id="btn-toggle-hls">Use HLS Remux</button>
+        <button class="btn btn-ghost player-focusable hidden" id="btn-next-ep">Next Episode</button>
+        <button class="btn btn-ghost player-focusable" id="btn-fullscreen">Fullscreen</button>
+      </div>
+    </div>
+
+    <div class="video-stage">
+      <video id="video-el" controls autoplay playsinline preload="auto"></video>
+    </div>
+
+    <div class="player-bottom">
+      <div class="player-controls-row">
+        <button class="btn btn-ghost player-focusable" id="btn-seek-back">-10s</button>
+        <button class="btn btn-primary player-focusable" id="btn-play-pause">Pause</button>
+        <button class="btn btn-ghost player-focusable" id="btn-seek-fwd">+10s</button>
+        <select id="subtitle-select" class="select-input player-focusable" aria-label="Subtitles">
+          <option value="-1">Subtitles: Off</option>
+        </select>
+      </div>
+      <div id="player-hint" class="muted"></div>
+    </div>
+  </div>
+</body>
+</html>
