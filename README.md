@@ -11,8 +11,8 @@ Designed for a household of **1–4 users** who download shows on a laptop and w
 - **Zero Persistent Storage Duplication:** Streams directly from existing folders (`~/Downloads`, `~/Videos`, mounted Windows/external drives, or individually pinned files) using HTTP `206 Partial Content` byte-range requests (`1 MB` buffers + `TCP_NODELAY`).
 - **Smart TV Compatibility (LG webOS & Samsung Tizen):**
   - Pure **ES6 frontend** (zero optional chaining `?.`, nullish coalescing `??`, or `async/await` in client JS) and **`hls.js@1.0.12`** bundled locally at `/vendor/hls.min.js` (no external CDN required).
-  - Automatic **MKV -> HLS Remuxing** (`-c:v copy -c:a aac -ac 2`) via bundled `ffmpeg-static` so `.mkv` files with 5.1 audio play smoothly on TV browsers without CPU-heavy video re-encoding.
-  - On-the-fly **`.srt` -> WebVTT (`.vtt`)** subtitle conversion.
+  - Automatic **MKV -> HLS Remuxing & HEVC/10-bit Auto-Transcode**: Probed via bundled `ffmpeg-static`. Uses zero-re-encode `-c:v copy` for 8-bit H.264 (~1% CPU), and automatically transcodes **HEVC / H.265 / 10-bit** video to TV-safe 8-bit H.264 (`libx264`) + stereo AAC (`aac -ac 2`).
+  - On-the-fly **`.srt` -> WebVTT** subtitle conversion **plus automatic embedded MKV/MP4 subtitle extraction** (`/api/embedded-subtitle/:id/:streamIndex`).
 - **Router Isolation Workaround (Optional HTTPS TV Link):** Built-in **Cloudflare Quick Tunnel** (`cloudflared`) integration generates an instant `https://*.trycloudflare.com` URL when a Wi-Fi router blocks device-to-device LAN connections or a TV browser enforces HTTPS.
 - **Automatic `/tmp` Cache Eviction:** Bounded to **2 active HLS jobs** and a **5-minute idle TTL** (plus orphan cleanup on startup) so binge-watching `.mkv` episodes never fills RAM-backed `/tmp` (`tmpfs`).
 - **Up to 4 Profiles:** Instant 1-tap switching by default (optional PIN per profile) with per-user **Continue Watching** resume progress.
@@ -76,6 +76,8 @@ In **Laptop Dashboard -> Worst-Case Email Alerts & Emergency Kill Switch**:
 | `GET /api/stream/:id` | HTTP `206 Partial Content` direct video stream |
 | `GET /api/hls/:id/:file` | FFmpeg HLS remux playlist (`index.m3u8`) and `.ts` segments |
 | `GET /api/subtitle/:id/:index` | WebVTT subtitle track (`.srt` converted on the fly) |
+| `GET /api/video/:id/details` | Probe video codec, 10-bit status, and embedded subtitle tracks |
+| `GET /api/embedded-subtitle/:id/:streamIndex` | Extract embedded MKV/MP4 text subtitle to WebVTT |
 | `GET/POST /api/profiles` | Manage up to 4 viewer profiles (optional PIN) |
 | `POST /api/tunnel/start` / `stop` | Start or stop the Cloudflare Quick Tunnel |
 | `GET/POST /api/alerts` / `config` / `test` | View alert history, configure SMTP, or send a test email |

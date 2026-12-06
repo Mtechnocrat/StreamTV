@@ -1,8 +1,94 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 
 const STREAM_HIGH_WATER_MARK = 1024 * 1024; // 1 MB chunks for high-throughput LAN streaming
+const TEXT_SUB_CODECS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
+
+/**
+ * Parse `ffmpeg -hide_banner -i <file>` stderr output for video codec, 10-bit status,
+ * and embedded text subtitle streams convertible to WebVTT.
+ * @param {string} stderrText
+ */
+export function parseFfmpegProbe(stderrText) {
+  const videoMatch = /Stream #0:\d+(?:\([^)]*\))?:\s*Video:\s*([^\r\n]+)/i.exec(stderrText || '');
+  let videoCodec = 'unknown';
+  let is10Bit = false;
+
+  if (videoMatch) {
+    const line = videoMatch[1];
+    const codecToken = /^([a-z0-9_]+)/i.exec(line.trim());
+    videoCodec = codecToken ? codecToken[1].toLowerCase() : 'unknown';
+    is10Bit = /(?:10le|10be|p010|main\s*10|yuv420p10|yuv422p10|yuv444p10)/i.test(line);
+  }
+
+  const needsTranscode = videoCodec !== 'unknown' && (videoCodec !== 'h264' || is10Bit);
+  const embeddedSubtitles = [];
+  const subRegex = /Stream #0:(\d+)(?:\(([^)]*)\))?:\s*Subtitle:\s*([a-z0-9_]+)([^\r\n]*)/gi;
+  let match;
+
+  while ((match = subRegex.exec(stderrText || '')) !== null) {
+    const streamIndex = Number(match[1]);
+    const lang = (match[2] || 'und').trim();
+    const codec = match[3].toLowerCase();
+    const rest = match[4] || '';
+    if (!TEXT_SUB_CODECS.has(codec)) continue;
+
+    embeddedSubtitles.push({
+      streamIndex,
+      lang: lang.slice(0, 3) || 'und',
+      label: lang && lang !== 'und'
+        ? `Embedded (${lang.toUpperCase()})`
+        : `Embedded #${embeddedSubtitles.length + 1}`,
+      codec,
+      isDefault: /\(default\)/i.test(rest),
+    });
+  }
+
+  return { videoCodec, is10Bit, needsTranscode, embeddedSubtitles };
+}
+
+/**
+ * Probe a video file using ffmpeg -i (fast metadata inspection, no ffprobe required).
+ * @param {string} ffmpegPath
+ * @param {string} filePath
+ */
+export function probeMedia(ffmpegPath, filePath) {
+  return new Promise((resolve) => {
+    execFile(
+      ffmpegPath,
+      ['-hide_banner', '-i', filePath],
+      { maxBuffer: 1024 * 1024 },
+      (_err, _stdout, stderr) => {
+        resolve(parseFfmpegProbe(stderr || ''));
+      }
+    );
+  });
+}
+
+/**
+ * Extract an embedded text subtitle stream into WebVTT format.
+ * @param {string} ffmpegPath
+ * @param {string} filePath
+ * @param {number} streamIndex
+ * @returns {Promise<string>}
+ */
+export function extractEmbeddedSubtitleVtt(ffmpegPath, filePath, streamIndex) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      ffmpegPath,
+      ['-hide_banner', '-loglevel', 'error', '-y', '-i', filePath, '-map', `0:${streamIndex}`, '-f', 'webvtt', 'pipe:1'],
+      { maxBuffer: 10 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) {
+          reject(new Error(stderr?.trim() || err.message));
+          return;
+        }
+        resolve(stdout);
+      }
+    );
+  });
+}
 
 /**
  * Convert SubRip (.srt) subtitle text into WebVTT (.vtt) format on the fly.
@@ -194,12 +280,55 @@ export class HlsManager {
     this.idleTtlMs = options.idleTtlMs ?? 5 * 60 * 1000;
     this.activeWindowMs = options.activeWindowMs ?? 15 * 1000;
     this.onError = options.onError || (() => {});
-    /** @type {Map<string, { dir: string, proc: import('node:child_process').ChildProcess | null, readyPromise: Promise<string>, lastAccess: number }>} */
+    /** @type {Map<string, { dir: string, proc: import('node:child_process').ChildProcess | null, readyPromise: Promise<string>, lastAccess: number, transcode: boolean }>} */
     this.jobs = new Map();
+    /** @type {Map<string, Promise<object>>} */
+    this.probeCache = new Map();
+    /** @type {Map<string, string>} */
+    this.subtitleCache = new Map();
 
     const sweepMs = options.sweepIntervalMs ?? 60 * 1000;
     this.sweepTimer = setInterval(() => this.sweepIdleJobs(), sweepMs);
     this.sweepTimer.unref?.();
+  }
+
+  /**
+   * Probe and cache codec + embedded subtitle metadata for a video.
+   * @param {string} videoId
+   * @param {string} filePath
+   */
+  async probe(videoId, filePath) {
+    if (!this.ffmpegPath) {
+      return { videoCodec: 'unknown', is10Bit: false, needsTranscode: false, embeddedSubtitles: [] };
+    }
+    if (!this.probeCache.has(videoId)) {
+      this.probeCache.set(videoId, probeMedia(this.ffmpegPath, filePath));
+    }
+    return this.probeCache.get(videoId);
+  }
+
+  /**
+   * Extract and cache an embedded subtitle stream as WebVTT.
+   * @param {string} videoId
+   * @param {string} filePath
+   * @param {number} streamIndex
+   */
+  async extractSubtitle(videoId, filePath, streamIndex) {
+    if (!this.ffmpegPath) {
+      throw new Error('FFmpeg is not installed on this laptop');
+    }
+    const cacheKey = `${videoId}:${streamIndex}`;
+    if (this.subtitleCache.has(cacheKey)) {
+      return this.subtitleCache.get(cacheKey);
+    }
+    const info = await this.probe(videoId, filePath);
+    const valid = info.embeddedSubtitles.some((s) => s.streamIndex === streamIndex);
+    if (!valid) {
+      throw new Error('Embedded subtitle stream not found');
+    }
+    const vtt = await extractEmbeddedSubtitleVtt(this.ffmpegPath, filePath, streamIndex);
+    this.subtitleCache.set(cacheKey, vtt);
+    return vtt;
   }
 
   /**
@@ -257,20 +386,28 @@ export class HlsManager {
   }
 
   /**
-   * Start or reuse an HLS remux job for a video ID and wait until index.m3u8 exists.
+   * Start or reuse an HLS remux/transcode job for a video ID and wait until index.m3u8 exists.
+   * Automatically transcodes HEVC / 10-bit / non-H.264 streams to TV-safe 8-bit H.264.
    * @param {string} videoId
    * @param {string} filePath
+   * @param {{ forceTranscode?: boolean }} [options]
    * @returns {Promise<string>} Directory containing index.m3u8 and .ts segments
    */
-  async ensureJob(videoId, filePath) {
+  async ensureJob(videoId, filePath, options = {}) {
     if (!this.ffmpegPath) {
       throw new Error('FFmpeg is not installed on this laptop');
     }
 
+    const probe = await this.probe(videoId, filePath);
+    const transcode = Boolean(options.forceTranscode || probe.needsTranscode);
+
     const existing = this.jobs.get(videoId);
-    if (existing) {
+    if (existing && (!options.allowModeSwitch || existing.transcode === transcode)) {
       existing.lastAccess = Date.now();
       return existing.readyPromise;
+    }
+    if (existing) {
+      this.stopJob(videoId);
     }
 
     this.evictForNewJob(videoId);
@@ -278,6 +415,19 @@ export class HlsManager {
     const jobDir = path.join(this.hlsRootDir, videoId);
     fs.mkdirSync(jobDir, { recursive: true });
     const playlistPath = path.join(jobDir, 'index.m3u8');
+
+    const videoArgs = transcode
+      ? [
+          '-c:v', 'libx264',
+          '-preset', 'veryfast',
+          '-crf', '22',
+          '-pix_fmt', 'yuv420p',
+          '-profile:v', 'high',
+          '-level', '4.1',
+          '-g', '48',
+          '-sc_threshold', '0',
+        ]
+      : ['-c:v', 'copy'];
 
     const proc = spawn(
       this.ffmpegPath,
@@ -287,7 +437,7 @@ export class HlsManager {
         '-map', '0:v:0',
         '-map', '0:a:0?',
         '-sn',
-        '-c:v', 'copy',
+        ...videoArgs,
         '-c:a', 'aac',
         '-ac', '2',
         '-b:a', '192k',
@@ -315,14 +465,14 @@ export class HlsManager {
         } else if (proc.exitCode !== null) {
           clearInterval(poll);
           reject(new Error(`FFmpeg failed to remux stream: ${stderrLog.trim()}`));
-        } else if (Date.now() - started > 15000) {
+        } else if (Date.now() - started > 30000) {
           clearInterval(poll);
           reject(new Error('Timed out waiting for HLS playlist'));
         }
       }, 200);
     });
 
-    const entry = { dir: jobDir, proc, readyPromise, lastAccess: Date.now() };
+    const entry = { dir: jobDir, proc, readyPromise, lastAccess: Date.now(), transcode };
     this.jobs.set(videoId, entry);
 
     proc.on('exit', (code, signal) => {

@@ -502,7 +502,33 @@ export function createStreamServer(options = {}) {
         return;
       }
 
-      // 7. Optional FFmpeg HLS Remuxing (for .mkv / incompatible audio when FFmpeg exists)
+      // 6b. Video codec probe + embedded subtitle discovery & extraction
+      const detailsMatch = /^\/api\/video\/([a-f0-9]+)\/details$/.exec(pathname);
+      if (method === 'GET' && detailsMatch) {
+        const video = library.getVideoById(detailsMatch[1]);
+        if (!video) {
+          return sendJson(res, 404, { error: 'Video not found' });
+        }
+        const probe = await hlsManager.probe(video.id, video.realPath);
+        return sendJson(res, 200, probe);
+      }
+
+      const embSubMatch = /^\/api\/embedded-subtitle\/([a-f0-9]+)\/(\d+)$/.exec(pathname);
+      if (method === 'GET' && embSubMatch) {
+        const video = library.getVideoById(embSubMatch[1]);
+        if (!video) {
+          return sendJson(res, 404, { error: 'Video not found' });
+        }
+        const vtt = await hlsManager.extractSubtitle(video.id, video.realPath, Number(embSubMatch[2]));
+        res.writeHead(200, {
+          'Content-Type': 'text/vtt; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(vtt);
+        return;
+      }
+
+      // 7. Optional FFmpeg HLS Remuxing / Auto HEVC->H.264 Transcoding
       const hlsMatch = /^\/api\/hls\/([a-f0-9]+)\/([^/]+)$/.exec(pathname);
       if (method === 'GET' && hlsMatch) {
         const [, videoId, file] = hlsMatch;
@@ -514,7 +540,12 @@ export function createStreamServer(options = {}) {
           return sendJson(res, 400, { error: 'Invalid HLS segment request' });
         }
 
-        const jobDir = await hlsManager.ensureJob(videoId, video.realPath);
+        const isPlaylist = file === 'index.m3u8';
+        const forceTranscode = url.searchParams.get('transcode') === '1';
+        const jobDir = await hlsManager.ensureJob(videoId, video.realPath, {
+          forceTranscode,
+          allowModeSwitch: isPlaylist && url.searchParams.has('transcode'),
+        });
         hlsManager.touch(videoId);
         const target = path.join(jobDir, file);
         if (!fs.existsSync(target)) {
