@@ -64,6 +64,7 @@ export function getDefaultWatchedFolders(homeDir = os.homedir()) {
   const candidates = [
     path.join(homeDir, 'Downloads'),
     path.join(homeDir, 'Videos'),
+    path.join(homeDir, 'Movies'),
   ];
   return candidates.filter((dir) => {
     try {
@@ -75,17 +76,59 @@ export function getDefaultWatchedFolders(homeDir = os.homedir()) {
 }
 
 /**
- * Discover mounted external / Windows NTFS partitions under standard Linux mount roots.
+ * Choose a disk-backed temporary cache directory so 5-10 GB MKV remuxes do not
+ * exhaust Linux RAM-backed /tmp (tmpfs).
+ * @param {string} [platform]
+ * @returns {string}
+ */
+export function getDefaultCacheBaseDir(platform = process.platform) {
+  if (process.env.STREAMTV_TMPDIR) {
+    return path.resolve(process.env.STREAMTV_TMPDIR);
+  }
+  if (platform === 'linux') {
+    try {
+      fs.accessSync('/var/tmp', fs.constants.W_OK);
+      if (fs.statSync('/var/tmp').isDirectory()) {
+        return '/var/tmp';
+      }
+    } catch {
+      // Fall back to os.tmpdir()
+    }
+  }
+  return os.tmpdir();
+}
+
+/**
+ * Discover mounted external / secondary drives across Linux, macOS, and Windows.
+ * @param {string} [platform]
  * @returns {Array<{ name: string, path: string }>}
  */
-export function getMountedDrives() {
+export function getMountedDrives(platform = process.platform) {
+  if (platform === 'win32') {
+    const drives = [];
+    for (let code = 67; code <= 90; code++) {
+      const letter = String.fromCharCode(code);
+      const drivePath = `${letter}:\\`;
+      try {
+        if (fs.statSync(drivePath).isDirectory()) {
+          drives.push({ name: `Drive ${letter}:`, path: drivePath });
+        }
+      } catch {
+        // Drive letter not mounted
+      }
+    }
+    return drives;
+  }
+
   const user = os.userInfo().username;
-  const searchRoots = [
-    path.join('/run/media', user),
-    path.join('/media', user),
-    '/media',
-    '/mnt',
-  ];
+  const searchRoots = platform === 'darwin'
+    ? ['/Volumes']
+    : [
+        path.join('/run/media', user),
+        path.join('/media', user),
+        '/media',
+        '/mnt',
+      ];
 
   const seen = new Set();
   const drives = [];
@@ -100,14 +143,13 @@ export function getMountedDrives() {
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      // Skip the per-user container folder when scanning /media
-      if (root === '/media' && entry.name === user) continue;
+      if (platform !== 'darwin' && root === '/media' && entry.name === user) continue;
+      if (platform === 'darwin' && entry.name === 'Macintosh HD') continue;
 
       const fullPath = path.join(root, entry.name);
       try {
         const real = fs.realpathSync(fullPath);
         if (seen.has(real)) continue;
-        // Skip empty unmounted mountpoints
         const contents = fs.readdirSync(real);
         if (contents.length === 0) continue;
         seen.add(real);
@@ -126,7 +168,7 @@ export function getMountedDrives() {
  * @param {string} [baseTempDir]
  * @returns {{ root: string, uploads: string, hls: string }}
  */
-export function createTempDirs(baseTempDir = path.join(os.tmpdir(), `streamtv-${process.pid}`)) {
+export function createTempDirs(baseTempDir = path.join(getDefaultCacheBaseDir(), `streamtv-${process.pid}`)) {
   const uploads = path.join(baseTempDir, 'uploads');
   const hls = path.join(baseTempDir, 'hls');
   fs.mkdirSync(uploads, { recursive: true });
@@ -152,7 +194,7 @@ export function cleanupTempDirs(tempRoot) {
  * @param {string} [baseDir]
  * @returns {number} Number of stale directories cleaned up
  */
-export function cleanupStaleTempDirs(baseDir = os.tmpdir()) {
+export function cleanupStaleTempDirs(baseDir = getDefaultCacheBaseDir()) {
   let cleaned = 0;
   let entries;
   try {

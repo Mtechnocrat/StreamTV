@@ -84,6 +84,7 @@ var els = {
   playerHint: document.getElementById('player-hint'),
   btnPlayerBack: document.getElementById('btn-player-back'),
   btnToggleHls: document.getElementById('btn-toggle-hls'),
+  btnForceTranscode: document.getElementById('btn-force-transcode'),
   btnNextEp: document.getElementById('btn-next-ep'),
   btnFullscreen: document.getElementById('btn-fullscreen'),
   btnSeekBack: document.getElementById('btn-seek-back'),
@@ -578,21 +579,40 @@ function destroyHls() {
   }
 }
 
-function openPlayer(video, forceHls) {
+function appendSubtitleTrack(src, label, lang, idx, isDefault) {
+  var track = document.createElement('track');
+  track.kind = 'subtitles';
+  track.label = label;
+  track.srclang = lang || 'en';
+  track.src = src;
+  if (isDefault) track.default = true;
+  els.videoEl.appendChild(track);
+
+  var opt = document.createElement('option');
+  opt.value = String(idx);
+  opt.textContent = 'Subtitles: ' + label;
+  els.subtitleSelect.appendChild(opt);
+}
+
+function openPlayer(video, forceHls, forceTranscode) {
   state.currentVideo = video;
-  state.useHls = Boolean(forceHls);
+  state.useHls = Boolean(forceHls || forceTranscode);
+  state.forceTranscode = Boolean(forceTranscode);
   destroyHls();
 
   var canFfmpeg = Boolean(state.info && state.info.ffmpegAvailable);
   els.playerOverlay.classList.remove('hidden');
   els.playerTitle.textContent = video.title;
-  els.playerMeta.textContent = video.folderName + ' • ' + formatBytes(video.size) + ' • ' + (state.useHls ? 'HLS Remux' : 'Direct HTTP Range');
+  els.playerMeta.textContent = video.folderName + ' • ' + formatBytes(video.size) + ' • ' +
+    (state.forceTranscode ? 'H.264 Transcode' : (state.useHls ? 'HLS Remux' : 'Direct HTTP Range'));
   els.playerHint.textContent = !video.directPlay && !canFfmpeg
     ? 'Note: MKV/AVI direct play depends on your TV browser codecs. Install FFmpeg for universal HLS remuxing.'
     : 'Shortcuts: Space/Enter Play-Pause • Left/Right ±10s • F Fullscreen • Esc Back';
 
   els.btnToggleHls.classList.toggle('hidden', !canFfmpeg);
   els.btnToggleHls.textContent = state.useHls ? 'Switch to Direct Play' : 'Use HLS Remux';
+  els.btnForceTranscode.classList.toggle('hidden', !canFfmpeg);
+  els.btnForceTranscode.textContent = state.forceTranscode ? 'Transcoding H.264 (On)' : 'Force H.264 Transcode';
 
   var nextEp = findNextEpisode(video);
   els.btnNextEp.classList.toggle('hidden', !nextEp);
@@ -603,37 +623,68 @@ function openPlayer(video, forceHls) {
   }
   els.subtitleSelect.innerHTML = '<option value="-1">Subtitles: Off</option>';
 
-  var subs = video.subtitles || [];
-  subs.forEach(function (sub, idx) {
-    var track = document.createElement('track');
-    track.kind = 'subtitles';
-    track.label = sub.label;
-    track.srclang = sub.lang;
-    track.src = '/api/subtitle/' + video.id + '/' + sub.index;
-    if (idx === 0) track.default = true;
-    els.videoEl.appendChild(track);
-
-    var opt = document.createElement('option');
-    opt.value = String(idx);
-    opt.textContent = 'Subtitles: ' + sub.label;
-    els.subtitleSelect.appendChild(opt);
+  var extSubs = video.subtitles || [];
+  var trackCount = 0;
+  extSubs.forEach(function (sub, idx) {
+    appendSubtitleTrack('/api/subtitle/' + video.id + '/' + sub.index, sub.label, sub.lang, trackCount, idx === 0);
+    trackCount++;
   });
 
-  if (subs.length > 0) {
+  if (extSubs.length > 0) {
     els.subtitleSelect.value = '0';
+  }
+
+  // Probe embedded subtitles + codec (auto-switch HEVC / 10-bit to H.264 transcode if needed)
+  if (canFfmpeg) {
+    api('/api/video/' + video.id + '/details').then(function (details) {
+      if (!state.currentVideo || state.currentVideo.id !== video.id) return;
+
+      if (details.needsTranscode && !state.useHls && !state.forceTranscode) {
+        openPlayer(video, true, true);
+        return;
+      }
+
+      var codecLabel = details.videoCodec && details.videoCodec !== 'unknown'
+        ? details.videoCodec.toUpperCase() + (details.is10Bit ? ' 10-bit' : '')
+        : '';
+      if (codecLabel) {
+        var modeLabel = (state.forceTranscode || details.needsTranscode)
+          ? 'Auto H.264 Transcode'
+          : (state.useHls ? 'HLS Remux' : 'Direct Play');
+        els.playerMeta.textContent = video.folderName + ' • ' + formatBytes(video.size) + ' • ' + codecLabel + ' • ' + modeLabel;
+      }
+
+      var embSubs = details.embeddedSubtitles || [];
+      embSubs.forEach(function (esub, eidx) {
+        var isFirstOverall = trackCount === 0 && eidx === 0;
+        appendSubtitleTrack(
+          '/api/embedded-subtitle/' + video.id + '/' + esub.streamIndex,
+          esub.label,
+          esub.lang,
+          trackCount,
+          isFirstOverall
+        );
+        if (isFirstOverall) {
+          els.subtitleSelect.value = String(trackCount);
+        }
+        trackCount++;
+      });
+    }).catch(function () {});
   }
 
   var profile = getActiveProfile();
   var profileName = profile ? profile.name : 'TV';
   var streamUrl = '/api/stream/' + video.id + '?profile=' + encodeURIComponent(profileName);
-  var hlsUrl = '/api/hls/' + video.id + '/index.m3u8';
+  var hlsUrl = '/api/hls/' + video.id + '/index.m3u8' + (state.forceTranscode ? '?transcode=1' : '');
   var saved = state.progress[video.id];
   var resumeAt = saved && saved.position > 5 && (!saved.duration || saved.position < saved.duration - 15)
     ? saved.position
     : 0;
 
   if (state.useHls && window.Hls && window.Hls.isSupported()) {
-    els.playerHint.textContent = 'Preparing HLS stream (zero video re-encoding)...';
+    els.playerHint.textContent = state.forceTranscode
+      ? 'Transcoding video to TV-safe 8-bit H.264...'
+      : 'Preparing HLS stream (zero video re-encoding)...';
     var hls = new window.Hls({
       maxBufferLength: 45,
       maxMaxBufferLength: 90,
@@ -969,12 +1020,18 @@ els.btnSeekFwd.addEventListener('click', function () {
 });
 els.btnFullscreen.addEventListener('click', toggleFullscreen);
 els.btnToggleHls.addEventListener('click', function () {
-  if (state.currentVideo) openPlayer(state.currentVideo, !state.useHls);
+  if (state.currentVideo) openPlayer(state.currentVideo, !state.useHls, false);
+});
+els.btnForceTranscode.addEventListener('click', function () {
+  if (state.currentVideo) openPlayer(state.currentVideo, true, !state.forceTranscode);
 });
 els.btnNextEp.addEventListener('click', function () {
   if (!state.currentVideo) return;
   var next = findNextEpisode(state.currentVideo);
-  if (next) openPlayer(next, state.useHls);
+  if (next) {
+    var canFfmpeg = Boolean(state.info && state.info.ffmpegAvailable);
+    openPlayer(next, !next.directPlay && canFfmpeg, false);
+  }
 });
 
 els.subtitleSelect.addEventListener('change', function (e) {

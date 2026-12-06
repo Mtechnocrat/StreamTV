@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { createStreamServer } from '../src/server.js';
-import { cleanupStaleTempDirs, resolveFfmpegPath } from '../src/config.js';
+import { cleanupStaleTempDirs, getDefaultCacheBaseDir, resolveFfmpegPath } from '../src/config.js';
 import { MediaLibrary } from '../src/library.js';
-import { HlsManager, parseByteRange, srtToVtt } from '../src/streamer.js';
+import { HlsManager, parseByteRange, parseFfmpegProbe, srtToVtt } from '../src/streamer.js';
 
 describe('StreamTV unit & integration suite', () => {
   let sandboxDir;
@@ -328,5 +329,82 @@ describe('StreamTV unit & integration suite', () => {
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(fs.existsSync(path.join(tmpDir, 'ephemeral')), false);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('detects HEVC/10-bit transcode need and extracts embedded MKV subtitles to WebVTT', async () => {
+    const h264Probe = parseFfmpegProbe(
+      'Stream #0:0: Video: h264 (High), yuv420p(tv, bt709), 1920x1080\n' +
+      'Stream #0:1(hin): Audio: aac, 48000 Hz, 5.1\n' +
+      'Stream #0:2(eng): Subtitle: subrip (srt) (default)\n' +
+      'Stream #0:3(jpn): Subtitle: hdmv_pgs_subtitle\n'
+    );
+    assert.equal(h264Probe.videoCodec, 'h264');
+    assert.equal(h264Probe.is10Bit, false);
+    assert.equal(h264Probe.needsTranscode, false);
+    assert.equal(h264Probe.embeddedSubtitles.length, 1);
+    assert.equal(h264Probe.embeddedSubtitles[0].streamIndex, 2);
+    assert.equal(h264Probe.embeddedSubtitles[0].label, 'Embedded (ENG)');
+
+    const hevcProbe = parseFfmpegProbe(
+      'Stream #0:0: Video: hevc (Main 10), yuv420p10le(tv, bt2020nc), 3840x2160\n'
+    );
+    assert.equal(hevcProbe.videoCodec, 'hevc');
+    assert.equal(hevcProbe.is10Bit, true);
+    assert.equal(hevcProbe.needsTranscode, true);
+
+    // Real FFmpeg test: mux a 1s synthetic MKV with embedded SRT and fetch via API
+    const ffmpegPath = resolveFfmpegPath();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'streamtv-emb-'));
+    try {
+      const srtFile = path.join(tmpDir, 'sub.srt');
+      const mkvFile = path.join(tmpDir, 'Sample.mkv');
+      fs.writeFileSync(srtFile, '1\n00:00:00,000 --> 00:00:00,900\nEmbedded Sub Works!\n');
+      execFileSync(ffmpegPath, [
+        '-y',
+        '-f', 'lavfi', '-i', 'color=c=black:s=320x240:d=1',
+        '-i', srtFile,
+        '-c:v', 'libx264', '-t', '1',
+        '-c:s', 'srt',
+        '-metadata:s:s:0', 'language=eng',
+        mkvFile,
+      ], { stdio: 'ignore' });
+
+      const srv = createStreamServer({
+        port: 0,
+        watchedFolders: [tmpDir],
+        browseRoot: tmpDir,
+        tempBaseDir: path.join(tmpDir, 'ephemeral'),
+      });
+      await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+      const port = srv.server.address().port;
+      const url = `http://127.0.0.1:${port}`;
+
+      const lib = await (await fetch(`${url}/api/library`)).json();
+      const vidId = lib.videos[0].id;
+
+      const details = await (await fetch(`${url}/api/video/${vidId}/details`)).json();
+      assert.equal(details.videoCodec, 'h264');
+      assert.equal(details.needsTranscode, false);
+      assert.equal(details.embeddedSubtitles.length, 1);
+
+      const subRes = await fetch(`${url}/api/embedded-subtitle/${vidId}/${details.embeddedSubtitles[0].streamIndex}`);
+      assert.equal(subRes.status, 200);
+      assert.match(subRes.headers.get('content-type'), /text\/vtt/);
+      const vtt = await subRes.text();
+      assert.ok(vtt.includes('WEBVTT'));
+      assert.ok(vtt.includes('Embedded Sub Works!'));
+
+      await srv.shutdown();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses disk-backed /var/tmp on Linux and os.tmpdir on Windows/macOS', () => {
+    if (process.platform === 'linux' && fs.existsSync('/var/tmp')) {
+      assert.equal(getDefaultCacheBaseDir('linux'), '/var/tmp');
+    }
+    assert.equal(getDefaultCacheBaseDir('win32'), os.tmpdir());
+    assert.equal(getDefaultCacheBaseDir('darwin'), os.tmpdir());
   });
 });
