@@ -607,6 +607,7 @@ input[type="password"],
 }
 
 .video-stage {
+  position: relative;
   flex: 1;
   display: flex;
   align-items: center;
@@ -620,4 +621,52 @@ input[type="password"],
   height: 100%;
   max-height: calc(100vh - 135px);
   object-fit: contain;
+}
+
+.stage-seek-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  background: rgba(11, 14, 20, 0.55);
+  color: #fff;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px;
+  padding: 0.75rem 1.05rem;
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.stage-seek-btn:hover,
+.stage-seek-btn:focus-visible {
+  opacity: 1;
+  background: rgba(229, 9, 20, 0.85);
+  border-color: #fff;
+}
+
+.stage-seek-left {
+  left: 1rem;
+}
+
+.stage-seek-right {
+  right: 1rem;
+}
+
+.seek-osd {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 12px;
+  padding: 0.7rem 1.3rem;
+  font-size: 1.2rem;
+  font-weight: 800;
+  pointer-events: none;
 }
