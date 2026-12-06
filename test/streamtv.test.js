@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { createStreamServer } from '../src/server.js';
-import { cleanupStaleTempDirs, resolveFfmpegPath } from '../src/config.js';
+import { cleanupStaleTempDirs, getDefaultCacheBaseDir, resolveFfmpegPath } from '../src/config.js';
 import { MediaLibrary } from '../src/library.js';
 import { HlsManager, parseByteRange, parseFfmpegProbe, srtToVtt } from '../src/streamer.js';
 
@@ -398,5 +398,13 @@ describe('StreamTV unit & integration suite', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('uses disk-backed /var/tmp on Linux and os.tmpdir on Windows/macOS', () => {
+    if (process.platform === 'linux' && fs.existsSync('/var/tmp')) {
+      assert.equal(getDefaultCacheBaseDir('linux'), '/var/tmp');
+    }
+    assert.equal(getDefaultCacheBaseDir('win32'), os.tmpdir());
+    assert.equal(getDefaultCacheBaseDir('darwin'), os.tmpdir());
   });
 });

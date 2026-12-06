@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AlertManager, getDiskUsage } from './alerts.js';
@@ -134,6 +135,7 @@ export function createStreamServer(options = {}) {
   const port = options.port ?? DEFAULT_PORT;
   if (!options.tempBaseDir) {
     cleanupStaleTempDirs();
+    cleanupStaleTempDirs(os.tmpdir());
   }
   const tempDirs = createTempDirs(options.tempBaseDir);
   const ffmpegBinary = options.ffmpegAvailable === false

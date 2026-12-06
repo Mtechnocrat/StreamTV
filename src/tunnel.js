@@ -4,7 +4,12 @@ import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const LOCAL_CLOUDFLARED = path.resolve(__dirname, '..', 'bin', 'cloudflared');
+const LOCAL_CLOUDFLARED = path.resolve(
+  __dirname,
+  '..',
+  'bin',
+  process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'
+);
 
 /**
  * Resolve cloudflared binary path (bundled bin/cloudflared or system PATH).
