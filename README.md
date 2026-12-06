@@ -47,6 +47,7 @@ Open:
    ```
 2. **Dual-boot Windows NTFS drives:** Mount the drive once in Files (or without `sudo` via `udisksctl mount -b /dev/nvme0n1p5`), then click **Browse Drive** under **Windows & External Drives** in the Dashboard.
 3. **Large 5–10 GB `.mkv` files:** StreamTV automatically writes ephemeral HLS caches to `/var/tmp` (SSD-backed) instead of RAM-backed `/tmp`. You can also set `STREAMTV_TMPDIR=/path/to/cache` if you want a custom drive.
+4. **Keep-Awake While Streaming:** `npm start` automatically wraps the server with `systemd-inhibit --what=idle` on Linux (and `caffeinate -is` on macOS) so your laptop does not go to idle sleep mid-movie (opt out with `STREAMTV_KEEP_AWAKE=0` or `npm run start:raw`).
 
 ---
 
