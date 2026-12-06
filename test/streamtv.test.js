@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { createStreamServer } from '../src/server.js';
 import { cleanupStaleTempDirs, getDefaultCacheBaseDir, resolveFfmpegPath } from '../src/config.js';
 import { MediaLibrary } from '../src/library.js';
+import { buildStartCommand } from '../src/start.js';
 import { HlsManager, parseByteRange, parseFfmpegProbe, srtToVtt } from '../src/streamer.js';
 
 describe('StreamTV unit & integration suite', () => {
@@ -406,5 +407,46 @@ describe('StreamTV unit & integration suite', () => {
     }
     assert.equal(getDefaultCacheBaseDir('win32'), os.tmpdir());
     assert.equal(getDefaultCacheBaseDir('darwin'), os.tmpdir());
+  });
+
+  it('builds keep-awake start commands with systemd-inhibit on Linux and caffeinate on macOS', () => {
+    const linuxCmd = buildStartCommand({
+      platform: 'linux',
+      nodeExec: '/usr/bin/node',
+      serverScript: '/app/src/server.js',
+      keepAwake: true,
+      hasSystemdInhibit: true,
+    });
+    assert.equal(linuxCmd.mode, 'systemd-inhibit');
+    assert.equal(linuxCmd.command, 'systemd-inhibit');
+    assert.deepEqual(linuxCmd.args, [
+      '--what=idle',
+      '--who=StreamTV',
+      '--why=Streaming video to TV',
+      '/usr/bin/node',
+      '/app/src/server.js',
+    ]);
+
+    const macCmd = buildStartCommand({
+      platform: 'darwin',
+      nodeExec: '/usr/local/bin/node',
+      serverScript: '/app/src/server.js',
+      keepAwake: true,
+      hasCaffeinate: true,
+    });
+    assert.equal(macCmd.mode, 'caffeinate');
+    assert.equal(macCmd.command, 'caffeinate');
+    assert.deepEqual(macCmd.args, ['-is', '/usr/local/bin/node', '/app/src/server.js']);
+
+    const disabledCmd = buildStartCommand({
+      platform: 'linux',
+      nodeExec: '/usr/bin/node',
+      serverScript: '/app/src/server.js',
+      keepAwake: false,
+      hasSystemdInhibit: true,
+    });
+    assert.equal(disabledCmd.mode, 'direct');
+    assert.equal(disabledCmd.command, '/usr/bin/node');
+    assert.deepEqual(disabledCmd.args, ['/app/src/server.js']);
   });
 });

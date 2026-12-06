@@ -5,7 +5,8 @@
   "type": "module",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node src/start.js",
+    "start:raw": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test test/streamtv.test.js"
   },
